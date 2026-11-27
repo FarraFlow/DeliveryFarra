@@ -821,6 +821,15 @@ function stepIdade(){
     </div>`;
 }
 
+// ==================== RECOLHA POS-FERIADO (vale todo ano) ====================
+// Eventos em 24/12 e 31/12: a recolha padrao pula o feriado (25/12 e 01/01),
+// ou seja, +1 dia. Diarias adicionais contam a partir dessa nova data.
+const DATAS_RECOLHA_POS_FERIADO={"12-24":{recolha:"26/12",feriado:"25/12 (Natal)"},"12-31":{recolha:"02/01",feriado:"01/01 (Ano Novo)"}};
+function regraRecolhaFeriado(dataStr){return dataStr&&dataStr.length>=10?DATAS_RECOLHA_POS_FERIADO[dataStr.slice(5,10)]||null:null;}
+function diasExtraRecolha(dataStr){return regraRecolhaFeriado(dataStr)?1:0;}
+function avisoRecolhaFeriado(dataStr){const f=regraRecolhaFeriado(dataStr);if(!f)return null;return "🎄 Como "+f.feriado+" é feriado, a recolha padrão deste evento será em "+f.recolha+" — você ganha 1 diária extra sem custo. Se contratar diárias adicionais, elas passam a contar a partir de "+f.recolha+".";}
+function avisoFeriadoHtml(dataStr,estilo){const t=avisoRecolhaFeriado(dataStr);return t?'<p class="msg-info" style="'+(estilo||"")+'">'+t+'</p>':"";}
+
 // ==================== STEP: DATA ====================
 // deriva a mensagem de validacao + se o Continuar deve ficar habilitado -
 // usado no primeiro render E na atualizacao leve (atualizarDataEvento).
@@ -836,6 +845,7 @@ function statusDataEvento(){
   else if(dataPassada)msg='<p class="msg-error">A data do evento não pode ser anterior a hoje.</p>';
   else if(dataBloqueada)msg='<p class="msg-error">'+ICON_WARN+' Não temos disponibilidade para esta data. Escolha outro dia ou fale com a gente pelo WhatsApp.</p>';
   else if(dataISO===hojeStr)msg='<p class="msg-error">'+ICON_WARN+' Pedidos para o mesmo dia estão sujeitos à disponibilidade de estoque e logística.</p>';
+  if(ok)msg+=avisoFeriadoHtml(dataISO,"margin-top:10px");
   return{dataISO,ok,msg};
 }
 
@@ -1196,7 +1206,7 @@ function stepEntrega(){
 function stepRecolha(){
   const opcoes=[
     {id:"devolucao",label:"Devolução na sede",desc:"Você devolve o barril e os equipamentos na nossa sede (Andaraí). Dia e horário serão combinados pelo WhatsApp na confirmação do pedido."},
-    {id:"compartilhada",label:"Compartilhada",badge:"Incluso",desc:"É realizada no dia seguinte ao evento junto com outras entregas/recolhas, com as rotas se iniciando às 8h da manhã."},
+    {id:"compartilhada",label:"Compartilhada",badge:"Incluso",desc:"É realizada "+(diasExtraRecolha(W.data)?"em "+regraRecolhaFeriado(W.data).recolha+" (após o feriado)":"no dia seguinte ao evento")+" junto com outras entregas/recolhas, com as rotas se iniciando às 8h da manhã."},
     {id:"dedicada",label:"Dedicada",badge:"+ "+formatMoney(CUSTO_DEDICADA_UNICA),desc:TEXTO_DEDICADA}
   ];
   const dedicada=W.recolha==="dedicada";
@@ -1206,6 +1216,7 @@ function stepRecolha(){
   return `
     <h2 class="step-title hand">Recolha</h2>
     <p class="step-sub">Como o barril e os equipamentos voltam pra gente?</p>
+    ${avisoFeriadoHtml(W.data)}
     ${opcoes.map(op=>`
       <div class="choice-card ${W.recolha===op.id?"selected":""}" data-pick="recolha" data-value="${op.id}">
         <div class="choice-media">${ICONS_LOGISTICA[op.id]}</div>
@@ -1217,7 +1228,7 @@ function stepRecolha(){
       </div>`).join("")}
     ${dedicada?`
       <label class="step-sub" style="display:block;margin:14px 0 6px">Dia da recolha</label>
-      <div class="toggle-row">${diasOpcoes.map(d=>`<div class="toggle-opt ${W.diaRecolha===d?"on":""}" data-pick="diaRecolha" data-value="${d}">${d==="mesmo-dia"?"Mesmo dia":multiDiarias?"No dia seguinte ao último dia":"Dia seguinte"}</div>`).join("")}</div>
+      <div class="toggle-row">${diasOpcoes.map(d=>`<div class="toggle-opt ${W.diaRecolha===d?"on":""}" data-pick="diaRecolha" data-value="${d}">${d==="mesmo-dia"?"Mesmo dia":diasExtraRecolha(W.data)?"Após o feriado":multiDiarias?"No dia seguinte ao último dia":"Dia seguinte"}</div>`).join("")}</div>
       <div class="field"><label>Horário da recolha</label>
         <select id="inpHoraRecolha"><option value="">Selecione...</option>${HORARIOS.map(h=>`<option ${W.horaRecolha===h?"selected":""}>${h}</option>`).join("")}</select>
       </div>`:""}
@@ -1311,11 +1322,18 @@ function resumoDados(){
   let dataRecolhaCompartilhada="—", dataRecolhaISO="";
   if(W.data){
     const d=new Date(W.data+"T12:00:00");
-    d.setDate(d.getDate()+(t.numDiarias||1));
+    d.setDate(d.getDate()+(t.numDiarias||1)+diasExtraRecolha(W.data));
     dataRecolhaCompartilhada=d.toLocaleDateString("pt-BR",{day:"2-digit",month:"2-digit",year:"numeric"});
     dataRecolhaISO=d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
   }
-  const recolhaTxt=W.recolha==="devolucao"?"Devolução na sede":W.recolha==="dedicada"?"Dedicada ("+(W.diaRecolha==="mesmo-dia"?"mesmo dia":"dia seguinte")+" às "+(W.horaRecolha||"—")+")":"Compartilhada (a partir de 8h) — "+dataRecolhaCompartilhada;
+  // data da recolha dedicada: mesmo dia = ultimo dia de diaria; senao, igual a compartilhada
+  let dataRecolhaDedicada="—";
+  if(W.data){
+    const dd=new Date(W.data+"T12:00:00");
+    dd.setDate(dd.getDate()+(W.diaRecolha==="mesmo-dia"?(t.numDiarias||1)-1:(t.numDiarias||1)+diasExtraRecolha(W.data)));
+    dataRecolhaDedicada=dd.toLocaleDateString("pt-BR",{day:"2-digit",month:"2-digit",year:"numeric"});
+  }
+  const recolhaTxt=W.recolha==="devolucao"?"Devolução na sede":W.recolha==="dedicada"?"Dedicada ("+(W.diaRecolha==="mesmo-dia"?"mesmo dia":diasExtraRecolha(W.data)?"após feriado":"dia seguinte")+" às "+(W.horaRecolha||"—")+") — "+dataRecolhaDedicada:"Compartilhada (a partir de 8h) — "+dataRecolhaCompartilhada;
   return{t,modNome,dataFmt,chopeiraNome,idadeC,pagamentoTxt,enderecoCompleto,entregaTxt,recolhaTxt,dataRecolhaCompartilhada,dataRecolhaISO};
 }
 function stepResumo(){
