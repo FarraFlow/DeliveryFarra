@@ -447,7 +447,14 @@ const WHATSAPP_NUMBER="5521967756969", WHATSAPP_DUVIDAS="5521967756969";
 const DISPONIBILIDADE_URL="https://script.google.com/macros/s/AKfycbwFhijmsXpGfHS3_a2gNOOui74XUEBNjrk0idS7VaZw1k3vN8sYMYBbYamT2oNTjsp8-Q/exec?promoEmpresa=Farra";
 const FUNIL_URL="https://script.google.com/macros/s/AKfycbwFhijmsXpGfHS3_a2gNOOui74XUEBNjrk0idS7VaZw1k3vN8sYMYBbYamT2oNTjsp8-Q/exec";
 const PLANILHA_URL="https://script.google.com/macros/s/AKfycbwFhijmsXpGfHS3_a2gNOOui74XUEBNjrk0idS7VaZw1k3vN8sYMYBbYamT2oNTjsp8-Q/exec";
-let DISP_ATUAL=null, DISP_CARREGADA=false;
+let DISP_ATUAL=null, DISP_CARREGADA=false, DISP_BUSCANDO=false;
+// Tempo maximo de espera pela planilha. Passou disso => segue como falha (tudo disponivel).
+const DISP_TIMEOUT_MS=15000;
+// "Agora" no horario de Brasilia, qualquer que seja o fuso configurado no aparelho
+// (celular ou computador). Sem suporte a fuso no navegador -> usa o relogio local.
+function agoraSP(){try{var p={};new Intl.DateTimeFormat("en-US",{timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).formatToParts(new Date()).forEach(function(x){p[x.type]=x.value;});return{iso:p.year+"-"+p.month+"-"+p.day,h:(+p.hour)%24,m:+p.minute};}catch(e){var d=new Date();return{iso:d.getFullYear()+"-"+("0"+(d.getMonth()+1)).slice(-2)+"-"+("0"+d.getDate()).slice(-2),h:d.getHours(),m:d.getMinutes()};}}
+function hojeSP(){return agoraSP().iso;}
+
 
 // ==================== PRECO/PROMOCAO/DISPONIBILIDADE AO VIVO (mesma ====================
 // logica do site em producao) - a planilha e sempre a fonte de verdade;
@@ -544,9 +551,20 @@ function custoDiaria(){return DISP_ATUAL&&typeof DISP_ATUAL.custoDiaria==="numbe
 function descontoBarrilAdic(){return DISP_ATUAL&&typeof DISP_ATUAL.descontoBarril==="number"&&DISP_ATUAL.descontoBarril>=0?DISP_ATUAL.descontoBarril:DESCONTO_POR_BARRIL;}
 function maxParcelasCfg(){return DISP_ATUAL&&typeof DISP_ATUAL.maxParcelas==="number"&&DISP_ATUAL.maxParcelas>=1?Math.floor(DISP_ATUAL.maxParcelas):MAX_PARCELAS;}
 function parcelaMinimaCfg(){return DISP_ATUAL&&typeof DISP_ATUAL.parcelaMinima==="number"&&DISP_ATUAL.parcelaMinima>=0?DISP_ATUAL.parcelaMinima:PARCELA_MINIMA;}
+// Disponibilidade carregada: no passo de data atualiza so mensagem + botao
+// (atualizarDataEvento), para nao fechar o calendario nem trocar o botao
+// Continuar na mao do cliente; nos demais passos mantem o render() de antes.
+function dispAtualizarTela(){
+  if(document.getElementById("msgData"))atualizarDataEvento();else render();
+}
+// Busca UMA vez, ja na abertura da pagina (o tempo do age gate cobre a espera).
 function fetchDisponibilidade(){
-  if(DISP_CARREGADA)return;
+  if(DISP_CARREGADA||DISP_BUSCANDO)return;
+  DISP_BUSCANDO=true;
+  const dispTmr=setTimeout(dispFallback,DISP_TIMEOUT_MS);
   fetch(DISPONIBILIDADE_URL).then(r=>r.json()).then(j=>{
+    clearTimeout(dispTmr);
+    if(DISP_CARREGADA)return;   // tempo limite ja liberou: ignora resposta tardia
     DISP_ATUAL={
       indisponiveis:(j&&j.indisponiveis)||[],
       indisponiveisSempre:(j&&j.indisponiveisSempre)||[],
@@ -562,14 +580,19 @@ function fetchDisponibilidade(){
       promocoes:(j&&j.promocoes)||[]
     };
     DISP_CARREGADA=true;
-    render();
+    dispAtualizarTela();
   }).catch(()=>{
-    // falha na planilha nao pode travar o pedido - segue so com os
-    // valores embutidos (fallback), como se nada estivesse indisponivel.
-    DISP_ATUAL={indisponiveis:[],indisponiveisSempre:[],precos:{},taxaDedicada:null,custoCopos:null,custoDiaria:null,descontoBarril:null,maxParcelas:null,parcelaMinima:null,entregasBloqueadas:[],diasBloqueados:[],promocoes:[]};
-    DISP_CARREGADA=true;
-    render();
+    clearTimeout(dispTmr);
+    dispFallback();
   });
+}
+// falha (ou demora) na planilha nao pode travar o pedido - segue so com os
+// valores embutidos (fallback), como se nada estivesse indisponivel.
+function dispFallback(){
+  if(DISP_CARREGADA)return;
+  DISP_ATUAL={indisponiveis:[],indisponiveisSempre:[],precos:{},taxaDedicada:null,custoCopos:null,custoDiaria:null,descontoBarril:null,maxParcelas:null,parcelaMinima:null,entregasBloqueadas:[],diasBloqueados:[],promocoes:[]};
+  DISP_CARREGADA=true;
+  dispAtualizarTela();
 }
 
 function formatMoney(v){return v.toLocaleString("pt-BR",{style:"currency",currency:"BRL"});}
@@ -834,15 +857,17 @@ function avisoFeriadoHtml(dataStr,estilo){const t=avisoRecolhaFeriado(dataStr);r
 // deriva a mensagem de validacao + se o Continuar deve ficar habilitado -
 // usado no primeiro render E na atualizacao leve (atualizarDataEvento).
 function statusDataEvento(){
-  const hojeStr=new Date().toISOString().split("T")[0];
+  const hojeStr=hojeSP();
   const dataISO=parseDataBR(W.dataDigitada);
   const dataInvalida=(W.dataDigitada||"").length===10&&!dataISO;
   const dataPassada=!!(dataISO&&dataISO<hojeStr);
   const dataBloqueada=!!(dataISO&&DISP_ATUAL&&DISP_ATUAL.diasBloqueados&&DISP_ATUAL.diasBloqueados.includes(dataISO));
-  const ok=!!(dataISO&&!dataPassada&&!dataBloqueada);
+  const verificando=!DISP_CARREGADA;
+  const ok=!!(dataISO&&!dataPassada&&!dataBloqueada&&!verificando);
   let msg="";
   if(dataInvalida)msg='<p class="msg-error">Data inválida — confira o dia e o mês.</p>';
   else if(dataPassada)msg='<p class="msg-error">A data do evento não pode ser anterior a hoje.</p>';
+  else if(dataISO&&verificando)msg='<p class="msg-info">&#9203; Verificando disponibilidade para esta data...</p>';
   else if(dataBloqueada)msg='<p class="msg-error">'+ICON_WARN+' Não temos disponibilidade para esta data. Escolha outro dia ou fale com a gente pelo WhatsApp.</p>';
   else if(dataISO===hojeStr)msg='<p class="msg-error">'+ICON_WARN+' Pedidos para o mesmo dia estão sujeitos à disponibilidade de estoque e logística.</p>';
   if(ok)msg+=avisoFeriadoHtml(dataISO,"margin-top:10px");
@@ -863,7 +888,7 @@ const DIAS_SEMANA_PT=["D","S","T","Q","Q","S","S"];
 function calendarioHtml(){
   if(!CAL_ABERTO||!CAL_MES)return"";
   const{ano,mes}=CAL_MES;
-  const hojeStr=new Date().toISOString().split("T")[0];
+  const hojeStr=hojeSP();
   const totalDias=new Date(ano,mes+1,0).getDate();
   const offset=new Date(ano,mes,1).getDay();
   const selecionado=parseDataBR(W.dataDigitada);
@@ -1679,6 +1704,7 @@ document.getElementById("wizard").classList.add("active");
 stepIdx=0;
 render();
 funilRegistrar(1);
+fetchDisponibilidade();   // ja comeca a buscar enquanto o cliente responde a idade
 </script>
 
 </body>
