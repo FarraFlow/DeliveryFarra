@@ -577,6 +577,7 @@ function fetchDisponibilidade(){
       parcelaMinima:j&&typeof j.parcelaMinima==="number"?j.parcelaMinima:null,
       entregasBloqueadas:((j&&j.datas&&j.datas.entregasBloqueadas)||[]).map(normalizarDataBloqueio),
       diasBloqueados:((j&&j.datas&&j.datas.diasBloqueados)||[]).map(normalizarDataBloqueio),
+      bloqueios:montarBloqueios(j),
       promocoes:(j&&j.promocoes)||[]
     };
     DISP_CARREGADA=true;
@@ -590,7 +591,7 @@ function fetchDisponibilidade(){
 // valores embutidos (fallback), como se nada estivesse indisponivel.
 function dispFallback(){
   if(DISP_CARREGADA)return;
-  DISP_ATUAL={indisponiveis:[],indisponiveisSempre:[],precos:{},taxaDedicada:null,custoCopos:null,custoDiaria:null,descontoBarril:null,maxParcelas:null,parcelaMinima:null,entregasBloqueadas:[],diasBloqueados:[],promocoes:[]};
+  DISP_ATUAL={indisponiveis:[],indisponiveisSempre:[],precos:{},taxaDedicada:null,custoCopos:null,custoDiaria:null,descontoBarril:null,maxParcelas:null,parcelaMinima:null,entregasBloqueadas:[],diasBloqueados:[],bloqueios:{},promocoes:[]};
   DISP_CARREGADA=true;
   dispAtualizarTela();
 }
@@ -853,6 +854,36 @@ function diasExtraRecolha(dataStr){return regraRecolhaFeriado(dataStr)?1:0;}
 function avisoRecolhaFeriado(dataStr){const f=regraRecolhaFeriado(dataStr);if(!f)return null;return "🎄 Como "+f.feriado+" é feriado, a recolha padrão deste evento será em "+f.recolha+" — você ganha 1 diária extra sem custo. Se contratar diárias adicionais, elas passam a contar a partir de "+f.recolha+".";}
 function avisoFeriadoHtml(dataStr,estilo){const t=avisoRecolhaFeriado(dataStr);return t?'<p class="msg-info" style="'+(estilo||"")+'">'+t+'</p>':"";}
 
+// ==================== BLOQUEIO DE DATAS POR TIPO DE ENTREGA (aba "Datas") ====================
+// bloqueios = {"AAAA-MM-DD": {retirada, compartilhada, dedicada}} (true = bloqueado).
+// Aceita a resposta nova (datas.bloqueios) e a antiga (diasBloqueados = os 3; entregasBloqueadas = compartilhada).
+function montarBloqueios(j){var out={};var dt=j&&j.datas||{};function marca(x,k){var iso=normalizarDataBloqueio(x);if(!/^\d{4}-\d{2}-\d{2}$/.test(iso))return;var b=out[iso]||(out[iso]={retirada:false,compartilhada:false,dedicada:false});if(k==="todos"){b.retirada=true;b.compartilhada=true;b.dedicada=true;}else b[k]=true;}if(dt.bloqueios&&typeof dt.bloqueios==="object"){Object.keys(dt.bloqueios).forEach(function(x){var b=dt.bloqueios[x]||{};if(b.retirada)marca(x,"retirada");if(b.compartilhada)marca(x,"compartilhada");if(b.dedicada)marca(x,"dedicada");});return out;}(dt.diasBloqueados||[]).forEach(function(x){marca(x,"todos");});(dt.entregasBloqueadas||[]).forEach(function(x){marca(x,"compartilhada");});return out;}
+function bloqDia(disp,iso){var b=disp&&disp.bloqueios&&iso?disp.bloqueios[iso]:null;return{retirada:!!(b&&b.retirada),compartilhada:!!(b&&b.compartilhada),dedicada:!!(b&&b.dedicada)};}
+function addDiasISO(iso,n){var p=String(iso).split("-");var d=new Date(Date.UTC(+p[0],+p[1]-1,+p[2]+n));return d.getUTCFullYear()+"-"+("0"+(d.getUTCMonth()+1)).slice(-2)+"-"+("0"+d.getUTCDate()).slice(-2);}
+function fmtDiaSemana(iso){if(!iso)return"";var p=iso.split("-");var d=new Date(Date.UTC(+p[0],+p[1]-1,+p[2]));return["dom","seg","ter","qua","qui","sex","sáb"][d.getUTCDay()]+", "+p[2]+"/"+p[1];}
+function fmtDataCurtaBR(iso){if(!iso)return"";var p=iso.split("-");return p[2]+"/"+p[1]+"/"+p[0].slice(2);}
+// Compartilhada bloqueada no dia do evento: volta dia a dia até o 1º dia com compartilhada livre.
+// Nunca antecipa para hoje nem para antes (sem dia livre a partir de amanhã = sem antecipação).
+function dataAntecipacao(disp,iso){if(!iso||!bloqDia(disp,iso).compartilhada)return null;var hoje=hojeSP();for(var k=1;k<=366;k++){var c=addDiasISO(iso,-k);if(c<=hoje)return null;if(!bloqDia(disp,c).compartilhada)return c;}return null;}
+// Opções possíveis no dia do evento (a recolha espelha a entrega). Os 3 bloqueados = dia fechado (sem antecipação).
+function opcoesDia(disp,iso){var b=bloqDia(disp,iso);if(b.retirada&&b.compartilhada&&b.dedicada)return{retirada:false,compartilhada:false,dedicada:false,antecipada:null};var ant=b.compartilhada?dataAntecipacao(disp,iso):null;return{retirada:!b.retirada,compartilhada:!b.compartilhada||!!ant,dedicada:!b.dedicada,antecipada:ant};}
+function diaSemOpcao(disp,iso){if(!iso)return false;var o=opcoesDia(disp,iso);return!o.retirada&&!o.compartilhada&&!o.dedicada;}
+function entregaAntecipadaPara(data){return data&&data.entrega==="compartilhada"?dataAntecipacao(DISP_ATUAL,data.data):null;}
+// Data da recolha. Compartilhada caindo em dia com compartilhada bloqueada: adiada para o próximo dia livre, sem custo.
+function dataRecolhaInfo(data){if(!data||!data.data)return{iso:"",base:"",adiada:false};var nd=calcTotais(data).numDiarias||1;var soma=(data.recolha==="dedicada"&&data.diaRecolha==="mesmo-dia")?(nd-1):(nd+diasExtraRecolha(data.data));var base=addDiasISO(data.data,soma);var iso=base;if(data.recolha==="compartilhada"){for(var k=0;k<366&&bloqDia(DISP_ATUAL,iso).compartilhada;k++)iso=addDiasISO(iso,1);}return{iso:iso,base:base,adiada:iso!==base};}
+// Aviso exibido ao escolher a data do evento (null = sem bloqueio parcial).
+function avisoBloqueioData(disp,iso){if(!iso)return null;var b=bloqDia(disp,iso);if(!b.retirada&&!b.compartilhada&&!b.dedicada)return null;var o=opcoesDia(disp,iso);if(!o.retirada&&!o.compartilhada&&!o.dedicada)return null;var DED="entrega dedicada com horário marcado (+ "+formatMoney(precoDedicadaUnica())+"), que depende de confirmação pelo WhatsApp";var RET="retirada e devolução na sede (Andaraí), com dia e horário combinados pelo WhatsApp";if(b.compartilhada){var alts=[];if(o.retirada)alts.push(RET);if(o.dedicada)alts.push(DED);if(o.antecipada)return"🚚 As rotas do dia do evento estão cheias, mas podemos antecipar sua entrega para "+fmtDiaSemana(o.antecipada)+", sem custo adicional."+(alts.length?" Se preferir, também há "+alts.join(" ou ")+".":"");if(o.retirada&&!o.dedicada)return"🏪 Para esta data, nossas rotas de entrega estão esgotadas. Atendemos apenas com "+RET+".";return"🚚 Não há rota compartilhada disponível para esta data. Você pode escolher "+alts.join(" ou ")+".";}if(b.retirada&&b.dedicada)return"🔄 Para esta data atendemos apenas com rota compartilhada.";if(b.dedicada)return"⏰ Para esta data não temos entrega/recolha com horário marcado (dedicada). Estão disponíveis a retirada na sede e a rota compartilhada.";return"🏪 Para esta data a retirada na sede não está disponível. Seu pedido pode ser entregue pela rota compartilhada ou com "+DED+".";}
+// Troca da data do evento: descarta escolhas que ficaram indisponiveis na nova data.
+function limparSelecaoInvalidaW(){const iso=W.data;if(!iso||!DISP_CARREGADA)return;if(W.modalidade&&farraModalidadeIndisp(W.modalidade,iso)){W.modalidade=undefined;W.barris=[];W.chopeira=undefined;W.tensao=undefined;}const ci=farraChopIndisp(iso);if((W.chopeira==="gelo"&&ci.gelo)||(W.chopeira==="eletrica"&&ci.eletrica)){W.chopeira=undefined;W.tensao=undefined;}else if((W.tensao==="110v"&&ci.v110)||(W.tensao==="220v"&&ci.v220))W.tensao=undefined;if(W.barris)W.barris=W.barris.filter(b=>!itemIndisponivel(DISP_ATUAL,iso,b.nomePlanilha||b.nome,b.l+"L"));const o=opcoesDia(DISP_ATUAL,iso);const okTipo={retirada:o.retirada,devolucao:o.retirada,compartilhada:o.compartilhada,dedicada:o.dedicada};if(W.entrega&&!okTipo[W.entrega]){W.entrega=undefined;W.horaEntrega=undefined;}if(W.recolha&&!okTipo[W.recolha]){W.recolha=undefined;W.horaRecolha=undefined;W.diaRecolha=undefined;}}
+// Disponibilidade de itens por data (igual aos sites Chopp In / Seu Brew)
+function farraTodosBarrisIndisp(iso){if(!iso)return false;return PRODUTOS.every(p=>p.opcoes.every(o=>itemIndisponivel(DISP_ATUAL,iso,p.nomePlanilha,o.l+"L")));}
+function farraChopIndisp(iso){const g=itemIndisponivel(DISP_ATUAL,iso,"Chopeira a Gelo",""),a=itemIndisponivel(DISP_ATUAL,iso,"Chopeira Elétrica 110v",""),b=itemIndisponivel(DISP_ATUAL,iso,"Chopeira Elétrica 220v","");return{gelo:g,v110:a,v220:b,eletrica:a&&b,todas:g&&a&&b};}
+function farraModalidadeIndisp(m,iso){if(!iso)return false;const ch=farraChopIndisp(iso).todas,ba=farraTodosBarrisIndisp(iso);return m==="delivery"?(ch||ba):m==="so-chopeira"?ch:m==="so-barril"?ba:false;}
+function farraTensaoHtml(){const ci=farraChopIndisp(W.data);return ["110v","220v"].map(t=>{const ind=t==="110v"?ci.v110:ci.v220;return ind?`<div class="toggle-opt" style="opacity:0.45;cursor:not-allowed">${t.toUpperCase()} <span class="badge badge-off">Indisponível</span></div>`:`<div class="toggle-opt ${W.tensao===t?"on":""}" data-pick="tensao" data-value="${t}">${t.toUpperCase()}</div>`;}).join("");}
+function farraChopeiraOk(){if(!W.chopeira)return false;const ci=farraChopIndisp(W.data);if(W.chopeira==="gelo")return!ci.gelo;if(ci.eletrica||!W.tensao)return false;return!(W.tensao==="110v"?ci.v110:ci.v220);}
+// Marca opcoes de entrega/recolha bloqueadas na data do evento.
+function marcarIndispLog(opcoes,bloq){opcoes.forEach(op=>{if(bloq[op.id]){op.indisp=true;op.badge="Indisponível";op.desc="Indisponível para a data do evento.";}});return opcoes;}
+
 // ==================== STEP: DATA ====================
 // deriva a mensagem de validacao + se o Continuar deve ficar habilitado -
 // usado no primeiro render E na atualizacao leve (atualizarDataEvento).
@@ -861,7 +892,7 @@ function statusDataEvento(){
   const dataISO=parseDataBR(W.dataDigitada);
   const dataInvalida=(W.dataDigitada||"").length===10&&!dataISO;
   const dataPassada=!!(dataISO&&dataISO<hojeStr);
-  const dataBloqueada=!!(dataISO&&DISP_ATUAL&&DISP_ATUAL.diasBloqueados&&DISP_ATUAL.diasBloqueados.includes(dataISO));
+  const dataBloqueada=!!(dataISO&&DISP_CARREGADA&&diaSemOpcao(DISP_ATUAL,dataISO));
   const verificando=!DISP_CARREGADA;
   const ok=!!(dataISO&&!dataPassada&&!dataBloqueada&&!verificando);
   let msg="";
@@ -870,6 +901,7 @@ function statusDataEvento(){
   else if(dataISO&&verificando)msg='<p class="msg-info">&#9203; Verificando disponibilidade para esta data...</p>';
   else if(dataBloqueada)msg='<p class="msg-error">'+ICON_WARN+' Não temos disponibilidade para esta data. Escolha outro dia ou fale com a gente pelo WhatsApp.</p>';
   else if(dataISO===hojeStr)msg='<p class="msg-error">'+ICON_WARN+' Pedidos para o mesmo dia estão sujeitos à disponibilidade de estoque e logística.</p>';
+  if(ok){const avB=avisoBloqueioData(DISP_ATUAL,dataISO);if(avB)msg+='<p class="msg-info" style="margin-top:10px">'+avB+'</p>';}
   if(ok)msg+=avisoFeriadoHtml(dataISO,"margin-top:10px");
   return{dataISO,ok,msg};
 }
@@ -897,7 +929,7 @@ function calendarioHtml(){
   for(let d=1;d<=totalDias;d++){
     const iso=ano+"-"+String(mes+1).padStart(2,"0")+"-"+String(d).padStart(2,"0");
     const passado=iso<hojeStr;
-    const bloqueado=!!(DISP_ATUAL&&DISP_ATUAL.diasBloqueados&&DISP_ATUAL.diasBloqueados.includes(iso));
+    const bloqueado=diaSemOpcao(DISP_ATUAL,iso);
     const desabilitado=passado||bloqueado;
     const cls=["cal-cell"];
     if(iso===selecionado)cls.push("cal-selecionado");
@@ -967,7 +999,8 @@ function stepData(){
 // na hora que o usuario for tocar nele.
 function atualizarDataEvento(){
   const{dataISO,ok,msg}=statusDataEvento();
-  W.data=dataISO||"";
+  const novaDataEv=dataISO||"";
+  if(novaDataEv!==W.data){W.data=novaDataEv;limparSelecaoInvalidaW();}
   const el=document.getElementById("msgData");
   if(el)el.innerHTML=msg;
   const btn=document.getElementById("btnNext");
@@ -988,16 +1021,17 @@ function stepModalidade(){
     {id:"so-barril",titulo:"Somente Barril",desc:"Para quem já tem chopeira. Inclui apenas o barril.",imgs:[IMG_BARRIL_GENERICO]},
     {id:"so-chopeira",titulo:"Aluguel de Chopeira",desc:"Inclui chopeira + cilindro de CO², sem barril — pra usar com chopp que você já tem.",imgs:[IMG_CHOPEIRA_GELO]}
   ];
-  const ok=!!W.modalidade;
+  opcoes.forEach(op=>{op.indisp=farraModalidadeIndisp(op.id,W.data);});
+  const ok=!!W.modalidade&&!farraModalidadeIndisp(W.modalidade,W.data);
   return `
     <h2 class="step-title hand">O que você precisa?</h2>
     <p class="step-sub">Escolha a modalidade do seu pedido</p>
     ${opcoes.map(op=>`
-      <div class="choice-card ${W.modalidade===op.id?"selected":""}" data-pick="modalidade" data-value="${op.id}">
+      <div class="choice-card ${W.modalidade===op.id?"selected":""}${op.indisp?" disabled":""}" ${op.indisp?"":'data-pick="modalidade" data-value="'+op.id+'"'}>
         <div class="choice-media choice-media-multi">${op.imgs.map(src=>`<img src="${src}" alt="">`).join("")}</div>
         <div class="choice-body">
-          <div class="choice-title-row"><span class="choice-title">${op.titulo}</span></div>
-          <div class="choice-desc">${op.desc}</div>
+          <div class="choice-title-row"><span class="choice-title">${op.titulo}</span>${op.indisp?'<span class="badge badge-off">Indisponível</span>':""}</div>
+          <div class="choice-desc">${op.indisp?"Indisponível para a data do evento.":op.desc}</div>
         </div>
         ${W.modalidade===op.id?ICON_CHECK:""}
       </div>`).join("")}
@@ -1074,15 +1108,16 @@ function stepChopeira(){
     {id:"gelo",label:"Chopeira a Gelo",desc:"Clássica e econômica, sem necessidade de tomada.",aviso:"O gelo não é fornecido — fica por conta do cliente.",img:IMG_CHOPEIRA_GELO},
     {id:"eletrica",label:"Chopeira Elétrica",desc:"Mais prática, requer tomada disponível no local.",extra:precoEletrica>0?"+ "+formatMoney(precoEletrica):"Incluída",img:IMG_CHOPEIRA_ELETRICA}
   ];
-  const ok=W.chopeira&&(W.chopeira!=="eletrica"||W.tensao);
+  const ciCh=farraChopIndisp(W.data);opcoes.forEach(op=>{op.indisp=op.id==="gelo"?ciCh.gelo:ciCh.eletrica;});
+  const ok=farraChopeiraOk();
   return `
     <h2 class="step-title hand">Escolha sua chopeira</h2>
     <p class="step-sub">Incluída no seu Delivery Completo</p>
     ${opcoes.map(op=>`
-      <div class="choice-card ${W.chopeira===op.id?"selected":""}" data-pick="chopeira" data-value="${op.id}">
+      <div class="choice-card ${W.chopeira===op.id?"selected":""}${op.indisp?" disabled":""}" ${op.indisp?"":'data-pick="chopeira" data-value="'+op.id+'"'}>
         <div class="choice-media"><img src="${op.img}" alt=""></div>
         <div class="choice-body">
-          <div class="choice-title-row"><span class="choice-title">${op.label}</span>${op.id==="gelo"?'<span class="badge badge-ok">Recomendada</span>':""}</div>
+          <div class="choice-title-row"><span class="choice-title">${op.label}</span>${op.indisp?'<span class="badge badge-off">Indisponível</span>':op.id==="gelo"?'<span class="badge badge-ok">Recomendada</span>':""}</div>
           <div class="choice-desc">${op.desc}</div>
           ${op.extra?`<div class="choice-extra">${op.extra}</div>`:""}
           ${op.aviso?`<div class="choice-extra" style="color:var(--chalk-dim)">${op.aviso}</div>`:""}
@@ -1092,7 +1127,7 @@ function stepChopeira(){
     ${W.chopeira==="eletrica"?`
       <label class="step-sub" style="display:block;margin:14px 0 6px">Tensão disponível no local</label>
       <div class="toggle-row">
-        ${["110v","220v"].map(t=>`<div class="toggle-opt ${W.tensao===t?"on":""}" data-pick="tensao" data-value="${t}">${t.toUpperCase()}</div>`).join("")}
+        ${farraTensaoHtml()}
       </div>`:""}
     ${navHtml(ok)}`;
 }
@@ -1103,15 +1138,16 @@ function stepAluguel(){
     {id:"gelo",label:"Chopeira a Gelo",desc:"Clássica e econômica, sem necessidade de tomada.",preco:precoChopeiraAluguel("gelo",W.tensao,ALUGUEL_CHOPEIRA.gelo),aviso:"O gelo não é fornecido — fica por conta do cliente.",img:IMG_CHOPEIRA_GELO},
     {id:"eletrica",label:"Chopeira Elétrica",desc:"Mais prática, requer tomada disponível no local.",preco:precoChopeiraAluguel("eletrica",W.tensao||"110v",ALUGUEL_CHOPEIRA.eletrica),img:IMG_CHOPEIRA_ELETRICA}
   ];
-  const ok=W.chopeira&&(W.chopeira!=="eletrica"||W.tensao);
+  const ciCh=farraChopIndisp(W.data);opcoes.forEach(op=>{op.indisp=op.id==="gelo"?ciCh.gelo:ciCh.eletrica;});
+  const ok=farraChopeiraOk();
   return `
     <h2 class="step-title hand">Escolha sua chopeira</h2>
     <p class="step-sub">Aluguel de chopeira + cilindro de CO²</p>
     ${opcoes.map(op=>`
-      <div class="choice-card ${W.chopeira===op.id?"selected":""}" data-pick="chopeira" data-value="${op.id}">
+      <div class="choice-card ${W.chopeira===op.id?"selected":""}${op.indisp?" disabled":""}" ${op.indisp?"":'data-pick="chopeira" data-value="'+op.id+'"'}>
         <div class="choice-media"><img src="${op.img}" alt=""></div>
         <div class="choice-body">
-          <div class="choice-title-row"><span class="choice-title">${op.label}</span>${op.id==="gelo"?'<span class="badge badge-ok">Recomendada</span>':""}</div>
+          <div class="choice-title-row"><span class="choice-title">${op.label}</span>${op.indisp?'<span class="badge badge-off">Indisponível</span>':op.id==="gelo"?'<span class="badge badge-ok">Recomendada</span>':""}</div>
           <div class="choice-desc">${op.desc}</div>
           <div class="choice-extra">${formatMoney(op.preco)}</div>
           ${op.aviso?`<div class="choice-extra" style="color:var(--chalk-dim)">${op.aviso}</div>`:""}
@@ -1121,7 +1157,7 @@ function stepAluguel(){
     ${W.chopeira==="eletrica"?`
       <label class="step-sub" style="display:block;margin:14px 0 6px">Tensão disponível no local</label>
       <div class="toggle-row">
-        ${["110v","220v"].map(t=>`<div class="toggle-opt ${W.tensao===t?"on":""}" data-pick="tensao" data-value="${t}">${t.toUpperCase()}</div>`).join("")}
+        ${farraTensaoHtml()}
       </div>`:""}
     <div class="field" style="margin-top:14px"><label>Quantos litros de chopp você pretende servir? (aproximado, ajuda a dimensionar o cilindro)</label>
       <input type="number" min="1" id="inpLitrosChopp" value="${W.litrosChopp||""}" placeholder="Ex.: 60"></div>
@@ -1198,24 +1234,29 @@ function stepEvento(){
 
 // ==================== STEP: ENTREGA ====================
 const ICONS_LOGISTICA={retirada:ICON_STORE,devolucao:ICON_STORE,compartilhada:ICON_SHARE,dedicada:ICON_TARGET};
-const TEXTO_DEDICADA="É realizada no horário combinado, no valor de "+formatMoney(CUSTO_DEDICADA_UNICA)+" para entrega e "+formatMoney(CUSTO_DEDICADA_UNICA)+" para recolha. Caso queira ambas dedicadas, o valor total fica "+formatMoney(CUSTO_DEDICADA_AMBAS)+".";
+// valores da planilha ("Taxa Dedicado"), com fallback nas constantes - igual aos demais sites
+function textoDedicada(){return "É realizada no horário combinado, no valor de "+formatMoney(precoDedicadaUnica())+" para entrega e "+formatMoney(precoDedicadaUnica())+" para recolha. Caso queira ambas dedicadas, o valor total fica "+formatMoney(precoDedicadaAmbas())+". Depende de confirmação pelo WhatsApp.";}
 
 function stepEntrega(){
   const opcoes=[
     {id:"retirada",label:"Retirada na sede",desc:"Você retira o pedido na nossa sede (Andaraí). Dia e horário serão combinados pelo WhatsApp na confirmação do pedido."},
     {id:"compartilhada",label:"Compartilhada",badge:"Incluso",desc:"É realizada no dia do evento junto com outras entregas/recolhas, com as rotas se iniciando às 8h da manhã até 1h antes do evento começar."},
-    {id:"dedicada",label:"Dedicada",badge:"+ "+formatMoney(CUSTO_DEDICADA_UNICA),desc:TEXTO_DEDICADA}
+    {id:"dedicada",label:"Dedicada",badge:"+ "+formatMoney(precoDedicadaUnica()),desc:textoDedicada()}
   ];
+  const opDia=opcoesDia(DISP_ATUAL,W.data);
+  const antecip=opDia.antecipada;
+  if(antecip){opcoes[1].badge="Antecipada";opcoes[1].warn=true;opcoes[1].desc="As rotas do dia do evento já estão cheias. Sua entrega será antecipada para "+fmtDiaSemana(antecip)+", sem custo adicional, junto com as demais entregas do dia (rotas a partir das 8h).";}
+  marcarIndispLog(opcoes,{retirada:!opDia.retirada,compartilhada:!opDia.compartilhada,dedicada:!opDia.dedicada});
   const dedicada=W.entrega==="dedicada";
-  const ok=W.entrega&&(!dedicada||W.horaEntrega);
+  const ok=W.entrega&&!(opcoes.find(o=>o.id===W.entrega)||{}).indisp&&(!dedicada||W.horaEntrega);
   return `
     <h2 class="step-title hand">Entrega</h2>
     <p class="step-sub">Como você quer receber seu pedido?</p>
     ${opcoes.map(op=>`
-      <div class="choice-card ${W.entrega===op.id?"selected":""}" data-pick="entrega" data-value="${op.id}">
+      <div class="choice-card ${W.entrega===op.id?"selected":""}${op.indisp?" disabled":""}" ${op.indisp?"":'data-pick="entrega" data-value="'+op.id+'"'}>
         <div class="choice-media">${ICONS_LOGISTICA[op.id]}</div>
         <div class="choice-body">
-          <div class="choice-title-row"><span class="choice-title">${op.label}</span>${op.badge?`<span class="badge ${op.id==="dedicada"?"badge-warn":"badge-ok"}">${op.badge}</span>`:""}</div>
+          <div class="choice-title-row"><span class="choice-title">${op.label}</span>${op.badge?`<span class="badge ${op.indisp?"badge-off":(op.id==="dedicada"||op.warn)?"badge-warn":"badge-ok"}">${op.badge}</span>`:""}</div>
           <div class="choice-desc">${op.desc}</div>
         </div>
         ${W.entrega===op.id?ICON_CHECK:""}
@@ -1229,24 +1270,27 @@ function stepEntrega(){
 
 // ==================== STEP: RECOLHA ====================
 function stepRecolha(){
+  const opDia=opcoesDia(DISP_ATUAL,W.data);
+  const recInfoC=dataRecolhaInfo({...W,recolha:"compartilhada"});
   const opcoes=[
     {id:"devolucao",label:"Devolução na sede",desc:"Você devolve o barril e os equipamentos na nossa sede (Andaraí). Dia e horário serão combinados pelo WhatsApp na confirmação do pedido."},
-    {id:"compartilhada",label:"Compartilhada",badge:"Incluso",desc:"É realizada "+(diasExtraRecolha(W.data)?"em "+regraRecolhaFeriado(W.data).recolha+" (após o feriado)":"no dia seguinte ao evento")+" junto com outras entregas/recolhas, com as rotas se iniciando às 8h da manhã."},
-    {id:"dedicada",label:"Dedicada",badge:"+ "+formatMoney(CUSTO_DEDICADA_UNICA),desc:TEXTO_DEDICADA}
+    {id:"compartilhada",label:"Compartilhada",badge:"Incluso",desc:recInfoC.adiada?"As rotas do dia previsto para a recolha estão cheias. Sua recolha será em "+fmtDiaSemana(recInfoC.iso)+", junto com outras entregas/recolhas, sem custo adicional (rotas a partir das 8h).":"É realizada "+(diasExtraRecolha(W.data)?"em "+regraRecolhaFeriado(W.data).recolha+" (após o feriado)":"no dia seguinte ao evento")+" junto com outras entregas/recolhas, com as rotas se iniciando às 8h da manhã."},
+    {id:"dedicada",label:"Dedicada",badge:"+ "+formatMoney(precoDedicadaUnica()),desc:textoDedicada()}
   ];
+  marcarIndispLog(opcoes,{devolucao:!opDia.retirada,compartilhada:!opDia.compartilhada,dedicada:!opDia.dedicada});
   const dedicada=W.recolha==="dedicada";
   const multiDiarias=(W.diarias||1)>1;
   const diasOpcoes=multiDiarias?["dia-seguinte"]:["mesmo-dia","dia-seguinte"];
-  const ok=W.recolha&&(!dedicada||(W.horaRecolha&&W.diaRecolha));
+  const ok=W.recolha&&!(opcoes.find(o=>o.id===W.recolha)||{}).indisp&&(!dedicada||(W.horaRecolha&&W.diaRecolha));
   return `
     <h2 class="step-title hand">Recolha</h2>
     <p class="step-sub">Como o barril e os equipamentos voltam pra gente?</p>
     ${avisoFeriadoHtml(W.data)}
     ${opcoes.map(op=>`
-      <div class="choice-card ${W.recolha===op.id?"selected":""}" data-pick="recolha" data-value="${op.id}">
+      <div class="choice-card ${W.recolha===op.id?"selected":""}${op.indisp?" disabled":""}" ${op.indisp?"":'data-pick="recolha" data-value="'+op.id+'"'}>
         <div class="choice-media">${ICONS_LOGISTICA[op.id]}</div>
         <div class="choice-body">
-          <div class="choice-title-row"><span class="choice-title">${op.label}</span>${op.badge?`<span class="badge ${op.id==="dedicada"?"badge-warn":"badge-ok"}">${op.badge}</span>`:""}</div>
+          <div class="choice-title-row"><span class="choice-title">${op.label}</span>${op.badge?`<span class="badge ${op.indisp?"badge-off":(op.id==="dedicada"||op.warn)?"badge-warn":"badge-ok"}">${op.badge}</span>`:""}</div>
           <div class="choice-desc">${op.desc}</div>
         </div>
         ${W.recolha===op.id?ICON_CHECK:""}
@@ -1343,13 +1387,13 @@ function resumoDados(){
   const idadeC=W.nascimento&&W.nascimento.length===10?calcularIdade(W.nascimento):null;
   const pagamentoTxt=W.pagamento==="pix"?"PIX":W.pagamento==="cartao"?"Cartão de crédito":"—";
   const enderecoCompleto=[W.rua,W.numero].filter(Boolean).join(", ")+(W.complemento?" — "+W.complemento:"");
-  const entregaTxt=W.entrega==="retirada"?"Retirada na sede":W.entrega==="dedicada"?"Dedicada às "+(W.horaEntrega||"—"):"Compartilhada (a partir de 8h)";
+  const entregaTxt=W.entrega==="retirada"?"Retirada na sede":W.entrega==="dedicada"?"Dedicada às "+(W.horaEntrega||"—"):"Compartilhada (a partir de 8h)"+(entregaAntecipadaPara(W)?" — entrega antecipada para "+fmtDiaSemana(entregaAntecipadaPara(W)):"");
   let dataRecolhaCompartilhada="—", dataRecolhaISO="";
-  if(W.data){
-    const d=new Date(W.data+"T12:00:00");
-    d.setDate(d.getDate()+(t.numDiarias||1)+diasExtraRecolha(W.data));
-    dataRecolhaCompartilhada=d.toLocaleDateString("pt-BR",{day:"2-digit",month:"2-digit",year:"numeric"});
-    dataRecolhaISO=d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
+  const recInfoC=dataRecolhaInfo({...W,recolha:"compartilhada"});
+  if(recInfoC.iso){
+    const pR=recInfoC.iso.split("-");
+    dataRecolhaCompartilhada=pR[2]+"/"+pR[1]+"/"+pR[0]+(recInfoC.adiada?" (adiada: rotas cheias)":"");
+    dataRecolhaISO=recInfoC.iso;
   }
   // data da recolha dedicada: mesmo dia = ultimo dia de diaria; senao, igual a compartilhada
   let dataRecolhaDedicada="—";
@@ -1462,13 +1506,10 @@ function registrarPedido(){
     // DD/MM/AA, exatamente como o site em producao sempre mandou. Mandar
     // o valor ISO cru do <input type=date> (bug corrigido em 2026-09)
     // aparecia sem formatacao nenhuma na planilha.
-    let dataRecolhaBR="";
-    if(W.data){
-      const dr=new Date(W.data+"T12:00:00");
-      const somaDias=(W.recolha==="dedicada"&&W.diaRecolha==="mesmo-dia")?Math.max(0,(t.numDiarias||1)-1):(t.numDiarias||1);
-      dr.setDate(dr.getDate()+somaDias);
-      dataRecolhaBR=dr.toLocaleDateString("pt-BR",{day:"2-digit",month:"2-digit",year:"2-digit"});
-    }
+    // datas EFETIVAS: recolha adiada (rota cheia) e entrega antecipada
+    const recInfo=dataRecolhaInfo(W);
+    const antecipISO=entregaAntecipadaPara(W);
+    const dataRecolhaBR=recInfo.iso?fmtDataCurtaBR(recInfo.iso):"";
     // detalhamento item a item (mesmo formato/tipos que o site em
     // producao grava na coluna "Itens JSON") - faltava por completo
     // antes (bug corrigido em 2026-09): a coluna ficava vazia.
@@ -1496,7 +1537,7 @@ function registrarPedido(){
       valorTotal:formatMoney(t.total),pagamento:pagamentoTxt,
       endereco:(W.rua||"")+(W.numero?", "+W.numero:"")+" - "+(W.bairro||"")+" - "+cidadeUf,
       dataEvento:fmtDataBR(W.data),
-      observacoes:(W.entrega==="retirada"?"[RETIRADA NA SEDE] ":"")+(W.recolha==="devolucao"?"[DEVOLUÇÃO NA SEDE] ":""),
+      observacoes:(W.entrega==="retirada"?"[RETIRADA NA SEDE] ":"")+(antecipISO?"[ENTREGA ANTECIPADA PARA "+fmtDataCurtaBR(antecipISO)+" - ROTAS CHEIAS] ":"")+(W.recolha==="compartilhada"&&recInfo.adiada?"[RECOLHA ADIADA PARA "+fmtDataCurtaBR(recInfo.iso)+" - ROTAS CHEIAS] ":"")+(W.recolha==="devolucao"?"[DEVOLUÇÃO NA SEDE] ":""),
       cpfCnpj:soNum(W.cpfcnpj),nascimento:nascISO,telefoneNumerico:soNum(W.telefone),
       rua:W.rua||"",numeroEndereco:W.numero||"",complemento:W.complemento||"",bairro:W.bairro||"",cidade:W.cidade||"",uf:W.uf||"",cep:soNum(W.cepDisplay),
       valorNumerico:r2(t.total),
@@ -1507,7 +1548,8 @@ function registrarPedido(){
       horaEntregaDedicada:W.entrega==="dedicada"?(W.horaEntrega||""):"",
       horaRecolhaDedicada:W.recolha==="dedicada"?(W.horaRecolha||""):"",
       diaRecolhaDedicada:W.recolha==="dedicada"?(W.diaRecolha||""):"",
-      dataRecolha:W.recolha==="dedicada"&&W.diaRecolha==="mesmo-dia"?fmtDataBR(W.data):dataRecolhaBR
+      dataRecolha:dataRecolhaBR,
+      dataEntregaAntecipada:antecipISO?fmtDataCurtaBR(antecipISO):""
     };
     fetch(PLANILHA_URL,{method:"POST",mode:"no-cors",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify(payload)});
   }catch(e){/* nao bloqueia o pedido se a planilha falhar */}
