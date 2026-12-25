@@ -687,7 +687,7 @@ const FUNIL_ETAPAS={3:"Data",4:"Modalidade",5:"Barris",6:"Chopeira",7:"Evento",8
 const FUNIL_MAPA={data:3,modalidade:4,barris:5,aluguel:5,chopeira:6,evento:7,entrega:8,recolha:9,contratante:10,pagamento:11,resumo:12};
 const FUNIL_SESSAO=(function(){let s="";const c="abcdefghijklmnopqrstuvwxyz0123456789";for(let i=0;i<12;i++)s+=c.charAt(Math.floor(Math.random()*c.length));return s+"-"+Date.now().toString(36);})();
 const FUNIL_EMPRESA="Farra", FUNIL_VENDEDOR="Marcos Mangin";
-let FUNIL_MAX=0, FUNIL_ENVIADA=0, FUNIL_TIMER=null, FUNIL_CONCLUIU=false;
+let FUNIL_MAX=0, FUNIL_ENVIADA=0, FUNIL_TIMER=null, FUNIL_CONCLUIU=false, FUNIL_PEDIDO=null;
 function funilNomeEtapa(n){if(n===1)return"01 - Acesso";if(n===2)return"02 - Maioridade";if(n===13)return"13 - Pedido enviado";return("0"+n).slice(-2)+" - "+(FUNIL_ETAPAS[n]||"?");}
 function funilDispositivo(){const u=navigator.userAgent||"";return/iPad|Tablet/i.test(u)?"Tablet":(/Mobi|Android|iPhone/i.test(u)?"Celular":"Desktop");}
 function funilOrigem(){
@@ -711,9 +711,9 @@ function funilEnviar(beacon){
     if(d.modalidade==="so-chopeira"&&d.litrosChopp)litros=Number(d.litrosChopp)||0;
     const modNome=d.modalidade==="delivery"?"Delivery Completo":d.modalidade==="so-barril"?"Somente o Barril":d.modalidade==="so-chopeira"?"Aluguel de Chopeira":"";
     const p={tipo:"funil",sessao:FUNIL_SESSAO,empresa:FUNIL_EMPRESA,vendedor:FUNIL_VENDEDOR,etapa:funilNomeEtapa(FUNIL_MAX),modalidade:modNome,litros:litros||"",valor:FUNIL_MAX>=5?(t.total||0):"",dataEvento:d.data||"",dispositivo:funilDispositivo(),origem:funilOrigem(),concluiu:FUNIL_CONCLUIU?"SIM":"NAO",nome:FUNIL_MAX>=10?(d.nome||""):"",telefone:FUNIL_MAX>=10?(d.telefone||""):""};
+    if(FUNIL_CONCLUIU&&FUNIL_PEDIDO)p.pedido=FUNIL_PEDIDO;
     const corpo=JSON.stringify(p);
-    if(beacon&&navigator.sendBeacon){navigator.sendBeacon(FUNIL_URL,new Blob([corpo],{type:"text/plain;charset=UTF-8"}));}
-    else{fetch(FUNIL_URL,{method:"POST",mode:"no-cors",headers:{"Content-Type":"text/plain;charset=utf-8"},body:corpo});}
+    if(!(beacon&&navigator.sendBeacon&&navigator.sendBeacon(FUNIL_URL,new Blob([corpo],{type:"text/plain;charset=UTF-8"})))){fetch(FUNIL_URL,{method:"POST",mode:"no-cors",headers:{"Content-Type":"text/plain;charset=utf-8"},body:corpo});}
     FUNIL_ENVIADA=FUNIL_MAX;
   }catch(e){/* o funil nunca pode atrapalhar o pedido */}
 }
@@ -721,7 +721,7 @@ function funilRegistrar(n,imediato){
   if(!n||n<=FUNIL_MAX){if(!imediato)return;}
   if(n>FUNIL_MAX)FUNIL_MAX=n;
   if(FUNIL_TIMER){clearTimeout(FUNIL_TIMER);FUNIL_TIMER=null;}
-  if(imediato){funilEnviar(false);return;}
+  if(imediato){funilEnviar(true);return;}
   FUNIL_TIMER=setTimeout(()=>{FUNIL_TIMER=null;funilEnviar(false);},4000);
 }
 if(typeof window!=="undefined"){
@@ -1486,11 +1486,14 @@ function buildWhatsAppMessage(){
   m+="\n*TOTAL ESTIMADO: "+formatMoney(t.total)+"*";
   return m;
 }
+/* ===== ENVIO DO PEDIDO COM CONFIRMACAO =====
+   Guarda o pedido no aparelho e reenvia ate a planilha confirmar a gravacao
+   (no maximo 10 min). O ID impede que o reenvio duplique o pedido. */
+var PEDIDO_URL=FUNIL_URL,PEDIDO_CHAVE="pedidos_a_confirmar",PEDIDO_VALIDADE=600000,PEDIDO_MEM=[],PEDIDO_ENVIANDO={},PEDIDO_TIMER=null,PEDIDO_TENT=0;function pedidoLer(){try{var v=JSON.parse(localStorage.getItem(PEDIDO_CHAVE)||"[]");PEDIDO_MEM.forEach(function(m){if(!v.some(function(x){return x.id===m.id;}))v.push(m);});return v;}catch(e){return PEDIDO_MEM.slice();}}function pedidoSalvar(l){PEDIDO_MEM=l;try{if(l.length)localStorage.setItem(PEDIDO_CHAVE,JSON.stringify(l));else localStorage.removeItem(PEDIDO_CHAVE);}catch(e){}}function pedidoId(p){var s=JSON.stringify(p),h=5381;for(var i=0;i<s.length;i++)h=(h*33^s.charCodeAt(i))>>>0;return FUNIL_SESSAO+"-"+h.toString(36);}function pedidoTentar(){if(PEDIDO_TIMER){clearTimeout(PEDIDO_TIMER);PEDIDO_TIMER=null;}var agora=Date.now();var todos=pedidoLer();var l=todos.filter(function(x){return agora-x.ts<PEDIDO_VALIDADE;});if(l.length!==todos.length)pedidoSalvar(l);if(!l.length)return;l.forEach(function(x){if(PEDIDO_ENVIANDO[x.id]&&agora-PEDIDO_ENVIANDO[x.id]<45000)return;PEDIDO_ENVIANDO[x.id]=agora;var fim=function(){delete PEDIDO_ENVIANDO[x.id];};try{fetch(PEDIDO_URL,{method:"POST",keepalive:true,headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify(x.pedido)}).then(function(r){return r.json();}).then(function(j){fim();if(j&&j.ok)pedidoSalvar(pedidoLer().filter(function(y){return y.id!==x.id;}));}).catch(fim);}catch(e){fim();}});PEDIDO_TENT++;PEDIDO_TIMER=setTimeout(pedidoTentar,Math.min(60000,5000*PEDIDO_TENT));}function pedidoEnviar(p){p.idPedido=pedidoId(p);var l=pedidoLer().filter(function(x){return x.id!==p.idPedido;});l.push({id:p.idPedido,ts:Date.now(),pedido:p});pedidoSalvar(l);PEDIDO_TENT=0;pedidoTentar();}if(typeof window!=="undefined"){document.addEventListener("visibilitychange",function(){if(document.visibilityState==="visible")pedidoTentar();});window.addEventListener("online",pedidoTentar);setTimeout(pedidoTentar,1500);}
 // Grava o pedido na planilha (aba BeerSales) - mesmo payload/endpoint do
 // site em producao. Falha na rede nunca bloqueia o pedido (o WhatsApp ja
 // abriu com os dados; a planilha e so o registro interno).
 function registrarPedido(){
-  try{funilRegistrar(13,true);FUNIL_CONCLUIU=true;}catch(e){}
   try{
     const{t,modNome,chopeiraNome,pagamentoTxt}=resumoDados();
     const soNum=v=>String(v||"").replace(/\D/g,"");
@@ -1551,8 +1554,9 @@ function registrarPedido(){
       dataRecolha:dataRecolhaBR,
       dataEntregaAntecipada:antecipISO?fmtDataCurtaBR(antecipISO):""
     };
-    fetch(PLANILHA_URL,{method:"POST",mode:"no-cors",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify(payload)});
+    pedidoEnviar(payload);FUNIL_PEDIDO=payload;
   }catch(e){/* nao bloqueia o pedido se a planilha falhar */}
+  try{FUNIL_CONCLUIU=true;funilRegistrar(13,true);}catch(e){}
 }
 function confirmarPedido(){
   registrarPedido();
