@@ -439,7 +439,7 @@ const PRECO_TIRA_COPOS=20, DESCONTO_POR_BARRIL=50, DESCONTO_SO_BARRIL=100, PARCE
 const LOCAIS_INSTALACAO=["Salão de Festas","Churrasqueira","Casa de Festas","Casa","Apartamento","Praça","Play","Outros"];
 const HORARIOS=Array.from({length:13},(_,i)=>String(10+i).padStart(2,"0")+":00");
 const UFS=["AC","AL","AP","AM","BA","CE","DF","ES","GO","MA","MT","MS","MG","PA","PB","PR","PE","PI","RJ","RN","RS","RO","RR","SC","SP","SE","TO"];
-const WHATSAPP_NUMBER="5521967756969", WHATSAPP_DUVIDAS="5521967756969";
+let WHATSAPP_NUMBER="5521967756969";let WHATSAPP_DUVIDAS=WHATSAPP_NUMBER;const TELEFONE_SITE="farra";function telValido(n){return /^55[1-9][1-9]9?[0-9]{8}$/.test(String(n||""));}function telAplicar(j){try{var n=j&&j.telefones&&j.telefones[TELEFONE_SITE];if(!telValido(n))return;WHATSAPP_NUMBER=WHATSAPP_DUVIDAS=String(n);localStorage.setItem("wa_"+TELEFONE_SITE,String(n));}catch(e){}}try{var telSalvo=localStorage.getItem("wa_"+TELEFONE_SITE);if(telValido(telSalvo))WHATSAPP_NUMBER=WHATSAPP_DUVIDAS=telSalvo;}catch(e){}function linkDuvida(){return "https://api.whatsapp.com/send?phone="+WHATSAPP_DUVIDAS+"&text="+encodeURIComponent("Ol\u00e1! Tenho uma d\u00favida sobre o pedido de chopp.");}
 // mesmo deployment do Apps Script usado pelo site em producao (App
 // Delivery Farra/index.html): GET com ?promoEmpresa=Farra devolve preco/
 // promocao/disponibilidade; POST registra funil (aba Funil) e pedido
@@ -564,6 +564,7 @@ function fetchDisponibilidade(){
   const dispTmr=setTimeout(dispFallback,DISP_TIMEOUT_MS);
   fetch(DISPONIBILIDADE_URL).then(r=>r.json()).then(j=>{
     clearTimeout(dispTmr);
+    telAplicar(j);
     if(DISP_CARREGADA)return;   // tempo limite ja liberou: ignora resposta tardia
     DISP_ATUAL={
       indisponiveis:(j&&j.indisponiveis)||[],
@@ -1729,7 +1730,8 @@ document.getElementById("img-crest").src=IMG_BAGUNCA;
 document.getElementById("img-hat").src=IMG_HAT;
 document.getElementById("img-farra-word").src=IMG_FARRA_WORD;
 
-document.getElementById("waFab").href="https://api.whatsapp.com/send?phone="+WHATSAPP_DUVIDAS+"&text="+encodeURIComponent("Olá! Tenho uma dúvida sobre o pedido de chopp.");
+document.getElementById("waFab").href=linkDuvida();
+document.getElementById("waFab").addEventListener("click",e=>{e.currentTarget.href=linkDuvida();});
 
 // data/hora da ultima publicacao no rodape - automatico, direto do
 // cabecalho HTTP "Last-Modified" que o GitHub Pages ja manda pra
